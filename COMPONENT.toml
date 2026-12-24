@@ -1,0 +1,17 @@
+[component]
+name = "SigmaOS-mintupdate"
+tier = 2
+stability = "scaffold"
+language = "rust"
+license = "GPL-3.0-or-later"
+description = "Mint-inspired update policy and backend-reported update lifecycle; no repository or package operations"
+upstream = []
+
+[contract]
+provides = ["sigmaos-mintupdate"]
+depends_on = []
+
+[maturity]
+status = "Scaffold"
+test_evidence = "Compiles and passes AAA unit tests"
+next_milestone = "Hardware and runtime integration"
