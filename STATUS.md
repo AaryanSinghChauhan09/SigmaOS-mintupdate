@@ -28,3 +28,16 @@ operations itself.
 
 Real backends that report from apt/pacman/dnf metadata, and a persistent
 policy file (`--policy PATH`) for holds and channel selection.
+
+<!-- sigmaos-whats-next:begin -->
+
+## What's next
+
+- **Declared maturity:** `Beta`
+- **Next milestone:** Real package-manager backends (apt/pacman reporters) and persistent policy file
+- **Test evidence:** cargo test: 4 unit + 10 CLI integration tests (AAA, failure paths); cargo clippy -D warnings clean; cargo fmt --check clean
+- Declared next milestone: Real package-manager backends (apt/pacman reporters) and persistent policy file
+- Harden edge cases, extend differential tests against the reference behavior, and wire the component into the ISO image / dependent suites.
+- Agent entry points: `AGENTS.md` (rules), `STATUS.md` (current state + fleet connections), `COMPONENT.toml` (contract), `wiki/` (full docs).
+
+<!-- sigmaos-whats-next:end -->
