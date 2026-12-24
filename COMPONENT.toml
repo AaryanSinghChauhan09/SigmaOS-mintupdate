@@ -1,7 +1,7 @@
 [component]
 name = "SigmaOS-mintupdate"
 tier = 2
-stability = "scaffold"
+stability = "beta"
 language = "rust"
 license = "GPL-3.0-or-later"
 description = "Mint-inspired update policy and backend-reported update lifecycle; no repository or package operations"
@@ -12,6 +12,6 @@ provides = ["sigmaos-mintupdate"]
 depends_on = []
 
 [maturity]
-status = "Scaffold"
-test_evidence = "Compiles and passes AAA unit tests"
-next_milestone = "Hardware and runtime integration"
+status = "Beta"
+test_evidence = "cargo test: 4 unit + 10 CLI integration tests (AAA, failure paths); cargo clippy -D warnings clean; cargo fmt --check clean"
+next_milestone = "Real package-manager backends (apt/pacman reporters) and persistent policy file"

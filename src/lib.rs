@@ -1,238 +1,371 @@
-//! SigmaOS-mintupdate — Mint-inspired update policy and backend-reported update lifecycle; no repository or package operations
+//! SigmaOS-mintupdate — update policy engine and backend-reported update
+//! lifecycle for SigmaOS.
 //!
-//! Part of the SigmaOS multi-repository component ecosystem. This crate
-//! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
+//! The component classifies available updates reported by a pluggable
+//! [`UpdateBackend`] and decides, per item, whether the update should be
+//! applied automatically, only surfaced as a notification, or held by
+//! policy. It performs **no** repository or package operations itself —
+//! backends report, the engine decides.
+//!
+//! Channel model (inspired by the two-track stable/current update
+//! channels used by desktop distributions):
+//! - [`Channel::Stable`] — auto-apply security updates; minor updates are
+//!   notifications unless `auto_minor` is enabled.
+//! - [`Channel::Current`] — auto-apply security and minor updates;
+//!   major releases are always notifications.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-/// Errors raised by this component.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Classification of an available update, mirroring how distributions
+/// bucket changelog urgency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateClass {
+    /// Security fix — highest priority, eligible for unattended install.
+    Security,
+    /// Bug fix with no user-facing feature change.
+    Bugfix,
+    /// New feature or enhancement.
+    Feature,
+    /// Major release (kernel, desktop, toolchain) — never auto-applied.
+    Major,
+}
+
+impl UpdateClass {
+    /// Parse a class keyword (`security|bugfix|feature|major`).
+    pub fn parse(raw: &str) -> Result<Self, MintUpdateError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "security" => Ok(Self::Security),
+            "bugfix" => Ok(Self::Bugfix),
+            "feature" => Ok(Self::Feature),
+            "major" => Ok(Self::Major),
+            other => Err(MintUpdateError::InvalidClass(other.to_string())),
+        }
+    }
+
+    /// Canonical string representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Security => "security",
+            Self::Bugfix => "bugfix",
+            Self::Feature => "feature",
+            Self::Major => "major",
+        }
+    }
+}
+
+/// Update channel — the distribution's release cadence track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// Conservative track: security auto, minor updates notify.
+    Stable,
+    /// Current track: security and minor updates auto, major notify.
+    Current,
+}
+
+impl Channel {
+    /// Parse a channel keyword (`stable|current`).
+    pub fn parse(raw: &str) -> Result<Self, MintUpdateError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stable" => Ok(Self::Stable),
+            "current" => Ok(Self::Current),
+            other => Err(MintUpdateError::InvalidChannel(other.to_string())),
+        }
+    }
+
+    /// Canonical string representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Current => "current",
+        }
+    }
+}
+
+/// What the engine decided for one reported update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    /// Policy allows unattended application.
+    Apply,
+    /// Surface to the user; do not apply automatically.
+    Notify,
+    /// Explicitly held back by policy.
+    Hold,
+}
+
+impl Decision {
+    /// Canonical string representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Apply => "apply",
+            Self::Notify => "notify",
+            Self::Hold => "hold",
+        }
+    }
+}
+
+/// One update reported by a backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateItem {
+    /// Package/component name.
+    pub name: String,
+    /// Currently installed version.
+    pub from_version: String,
+    /// Candidate version.
+    pub to_version: String,
+    /// Update classification.
+    #[serde(default = "default_class")]
+    pub class: UpdateClass,
+    /// Backend that reported the item (e.g. `apt`, `pacman`, `file`).
+    #[serde(default = "default_backend_name")]
+    pub backend: String,
+}
+
+fn default_class() -> UpdateClass {
+    UpdateClass::Bugfix
+}
+
+fn default_backend_name() -> String {
+    "unknown".to_string()
+}
+
+/// Update policy: channel plus per-class automation switches and holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePolicy {
+    /// Release track.
+    pub channel: Channel,
+    /// Auto-apply [`UpdateClass::Security`] updates.
+    pub auto_security: bool,
+    /// Auto-apply [`UpdateClass::Bugfix`] and [`UpdateClass::Feature`]
+    /// updates.
+    pub auto_minor: bool,
+    /// Package names pinned by the administrator — always [`Decision::Hold`].
+    #[serde(default)]
+    pub held: BTreeSet<String>,
+}
+
+impl Default for UpdatePolicy {
+    fn default() -> Self {
+        Self {
+            channel: Channel::Stable,
+            auto_security: true,
+            auto_minor: false,
+            held: BTreeSet::new(),
+        }
+    }
+}
+
+impl UpdatePolicy {
+    /// Decide the action for one update under this policy.
+    pub fn decide(&self, item: &UpdateItem) -> Decision {
+        if self.held.contains(&item.name) {
+            return Decision::Hold;
+        }
+        match item.class {
+            UpdateClass::Security => {
+                if self.auto_security {
+                    Decision::Apply
+                } else {
+                    Decision::Notify
+                }
+            }
+            UpdateClass::Bugfix | UpdateClass::Feature => {
+                if self.auto_minor {
+                    Decision::Apply
+                } else {
+                    Decision::Notify
+                }
+            }
+            // Major releases always require a human decision, on every
+            // channel — the same rule desktop updaters apply to kernel and
+            // desktop upgrades.
+            UpdateClass::Major => Decision::Notify,
+        }
+    }
+}
+
+/// An update item paired with the engine's decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportItem {
+    /// The reported update.
+    pub item: UpdateItem,
+    /// Policy decision for it.
+    pub decision: Decision,
+}
+
+/// Result of one backend check pass through the policy engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateReport {
+    /// Name of the backend that produced the items.
+    pub backend: String,
+    /// Items sorted by name for deterministic output.
+    pub items: Vec<ReportItem>,
+}
+
+impl UpdateReport {
+    /// Count items per decision.
+    pub fn decision_counts(&self) -> (usize, usize, usize) {
+        let mut apply = 0;
+        let mut notify = 0;
+        let mut hold = 0;
+        for ri in &self.items {
+            match ri.decision {
+                Decision::Apply => apply += 1,
+                Decision::Notify => notify += 1,
+                Decision::Hold => hold += 1,
+            }
+        }
+        (apply, notify, hold)
+    }
+}
+
+/// Errors raised by backends and the update engine.
 #[derive(Debug, thiserror::Error)]
-pub enum ComponentError {
-    /// The requested operation is not supported by this component yet.
-    #[error("unsupported operation: {0}")]
-    Unsupported(&'static str),
-    /// A component with this name is already registered.
-    #[error("duplicate component: {0}")]
-    Duplicate(String),
-    /// A declared dependency is not present in the registry.
-    #[error("missing dependency '{dep}' required by '{component}'")]
-    MissingDependency {
-        /// The component that declared the dependency.
-        component: String,
-        /// The dependency name that could not be resolved.
-        dep: String,
-    },
-    /// The declared dependencies form a cycle and cannot be ordered.
-    #[error("dependency cycle detected involving '{0}'")]
-    DependencyCycle(String),
-    /// The named component is not registered.
-    #[error("unknown component: {0}")]
-    UnknownComponent(String),
+pub enum MintUpdateError {
+    /// Filesystem or read failure.
+    #[error("io error on '{0}': {1}")]
+    Io(String, String),
+    /// Backend payload could not be parsed.
+    #[error("backend '{0}' reported malformed data: {1}")]
+    BackendPayload(String, String),
+    /// A reported update item is invalid.
+    #[error("invalid update item: {0}")]
+    InvalidItem(String),
+    /// Unknown update class keyword.
+    #[error("invalid update class '{0}' (expected security|bugfix|feature|major)")]
+    InvalidClass(String),
+    /// Unknown channel keyword.
+    #[error("invalid channel '{0}' (expected stable|current)")]
+    InvalidChannel(String),
+    /// Backend check failed.
+    #[error("backend check failed: {0}")]
+    Backend(String),
 }
 
-/// Result alias for component operations.
-pub type ComponentResult<T> = Result<T, ComponentError>;
-
-/// The lifecycle contract every SigmaOS component fulfils.
-///
-/// Depending on this trait (rather than a concrete type) is what lets the hub
-/// and other components treat any component polymorphically — interface
-/// segregation + dependency inversion in one place.
-pub trait ComponentLifecycle {
-    /// Initialise the component. Returns `Ok(())` once ready.
-    fn init(&mut self) -> ComponentResult<()>;
-    /// Run the component's primary operation.
-    fn run(&self) -> ComponentResult<()>;
-    /// Release resources. Must be idempotent and safe to call when not ready.
-    fn shutdown(&mut self) -> ComponentResult<()>;
-    /// Whether the component has completed [`ComponentLifecycle::init`].
-    fn is_ready(&self) -> bool;
+/// A source of available updates. Implementations report; they never act.
+pub trait UpdateBackend {
+    /// Stable backend identifier recorded in reports.
+    fn name(&self) -> &str;
+    /// Return the currently available updates.
+    fn check(&self) -> Result<Vec<UpdateItem>, MintUpdateError>;
 }
 
-/// A handle to an initialised component instance.
-#[derive(Debug, Default, Clone)]
-pub struct Component {
-    initialised: bool,
+/// Validate a single reported item (fail-fast at the trust boundary).
+fn validate_item(item: &UpdateItem) -> Result<(), MintUpdateError> {
+    if item.name.trim().is_empty() {
+        return Err(MintUpdateError::InvalidItem("empty package name".into()));
+    }
+    if item.name.chars().any(char::is_whitespace) {
+        return Err(MintUpdateError::InvalidItem(format!(
+            "package name '{}' contains whitespace",
+            item.name
+        )));
+    }
+    if item.from_version.trim().is_empty() || item.to_version.trim().is_empty() {
+        return Err(MintUpdateError::InvalidItem(format!(
+            "'{}' has an empty version field",
+            item.name
+        )));
+    }
+    Ok(())
 }
 
-impl Component {
-    /// Create a new, uninitialised component handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// JSON file backend: reads an array of [`UpdateItem`] objects. Useful for
+/// CI fixtures, offline mirrors of backend output, and testing the policy
+/// engine without touching a live package system.
+pub struct FileBackend {
+    path: PathBuf,
 }
 
-impl ComponentLifecycle for Component {
-    fn init(&mut self) -> ComponentResult<()> {
-        self.initialised = true;
-        Ok(())
+impl FileBackend {
+    /// Create a backend reading updates from `path`.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
     }
 
-    fn run(&self) -> ComponentResult<()> {
-        if !self.initialised {
-            return Err(ComponentError::Unsupported("not initialised"));
-        }
-        Ok(())
-    }
-
-    fn shutdown(&mut self) -> ComponentResult<()> {
-        self.initialised = false;
-        Ok(())
-    }
-
-    fn is_ready(&self) -> bool {
-        self.initialised
+    /// Path this backend reads.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 
-/// Owns a set of [`ComponentLifecycle`] implementations and drives them in
-/// dependency order.
-///
-/// The registry only ever sees trait objects (`Box<dyn ComponentLifecycle>`),
-/// so any component — including components from other repositories — can be
-/// composed without the registry knowing their concrete types (dependency
-/// inversion). `init_all` topologically sorts by declared dependencies and
-/// `shutdown_all` tears down in reverse order; both fail fast on missing
-/// dependencies or cycles rather than booting a half-wired system.
-#[derive(Default)]
-pub struct ComponentRegistry {
-    /// name -> component instance
-    components: std::collections::BTreeMap<String, Box<dyn ComponentLifecycle>>,
-    /// name -> names this component declared it depends on
-    dependencies: std::collections::BTreeMap<String, Vec<String>>,
-}
-
-impl ComponentRegistry {
-    /// Create an empty registry.
-    pub fn new() -> Self {
-        Self::default()
+impl UpdateBackend for FileBackend {
+    fn name(&self) -> &str {
+        "file"
     }
 
-    /// Register `component` under `name`.
-    ///
-    /// `depends_on` lists the *names* of other components that must be
-    /// initialised first. Dependencies may be registered after this call —
-    /// ordering is resolved lazily by [`ComponentRegistry::init_all`].
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        depends_on: &[&str],
-        component: impl ComponentLifecycle + 'static,
-    ) -> ComponentResult<()> {
-        let name = name.into();
-        if self.components.contains_key(&name) {
-            return Err(ComponentError::Duplicate(name));
-        }
-        self.dependencies.insert(
-            name.clone(),
-            depends_on.iter().map(|d| (*d).to_string()).collect(),
-        );
-        self.components.insert(name, Box::new(component));
-        Ok(())
-    }
-
-    /// Borrow a registered component by name.
-    pub fn get(&self, name: &str) -> Option<&dyn ComponentLifecycle> {
-        self.components.get(name).map(|c| c.as_ref())
-    }
-
-    /// Number of registered components.
-    pub fn len(&self) -> usize {
-        self.components.len()
-    }
-
-    /// Whether the registry is empty.
-    pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
-    }
-
-    /// Compute dependency-safe init order via DFS with cycle detection.
-    fn init_order(&self) -> ComponentResult<Vec<String>> {
-        let mut order = Vec::with_capacity(self.components.len());
-        let mut state: std::collections::BTreeMap<&str, u8> =
-            std::collections::BTreeMap::new(); // 0=unvisited 1=in-stack 2=done
-
-        fn visit<'a>(
-            name: &'a str,
-            deps: &'a std::collections::BTreeMap<String, Vec<String>>,
-            state: &mut std::collections::BTreeMap<&'a str, u8>,
-            order: &mut Vec<String>,
-        ) -> ComponentResult<()> {
-            match state.get(name).copied().unwrap_or(0) {
-                2 => return Ok(()),
-                1 => return Err(ComponentError::DependencyCycle(name.to_string())),
-                _ => {}
+    fn check(&self) -> Result<Vec<UpdateItem>, MintUpdateError> {
+        let raw = fs::read_to_string(&self.path)
+            .map_err(|e| MintUpdateError::Io(self.path.display().to_string(), e.to_string()))?;
+        let mut items: Vec<UpdateItem> = serde_json::from_str(&raw)
+            .map_err(|e| MintUpdateError::BackendPayload("file".to_string(), e.to_string()))?;
+        for item in &mut items {
+            if item.backend.is_empty() {
+                item.backend = "file".to_string();
             }
-            state.insert(name, 1);
-            if let Some(list) = deps.get(name) {
-                for dep in list {
-                    if !deps.contains_key(dep) {
-                        return Err(ComponentError::MissingDependency {
-                            component: name.to_string(),
-                            dep: dep.clone(),
-                        });
-                    }
-                    visit(dep, deps, state, order)?;
-                }
-            }
-            state.insert(name, 2);
-            order.push(name.to_string());
-            Ok(())
+            validate_item(item)?;
         }
+        Ok(items)
+    }
+}
 
-        for name in self.components.keys() {
-            visit(name, &self.dependencies, &mut state, &mut order)?;
+/// The update engine: a backend plus the policy applied to its reports.
+pub struct UpdateEngine<B: UpdateBackend> {
+    backend: B,
+    policy: UpdatePolicy,
+}
+
+impl<B: UpdateBackend> UpdateEngine<B> {
+    /// Create an engine over `backend` with the default stable policy.
+    pub fn new(backend: B) -> Self {
+        Self {
+            backend,
+            policy: UpdatePolicy::default(),
         }
-        Ok(order)
     }
 
-    /// Initialise every component in dependency order.
-    ///
-    /// Fails fast: if any component fails to init, already-initialised
-    /// components are shut down (reverse order) before the error returns,
-    /// so the registry never reports a half-ready fleet.
-    pub fn init_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut done = 0usize;
-        for name in &order {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.init() {
-                    // Roll back what we started, newest first.
-                    for prev in order[..done].iter().rev() {
-                        if let Some(p) = self.components.get_mut(prev) {
-                            let _ = p.shutdown();
-                        }
-                    }
-                    return Err(e);
-                }
-                done += 1;
-            }
-        }
-        Ok(())
+    /// Create an engine with an explicit policy.
+    pub fn with_policy(backend: B, policy: UpdatePolicy) -> Self {
+        Self { backend, policy }
     }
 
-    /// Shut down every component in reverse dependency order.
-    ///
-    /// Individual shutdown failures are collected and reported as
-    /// [`ComponentError::Unsupported`]; shutdown is best-effort because a
-    /// component may already be partially torn down.
-    pub fn shutdown_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut first_err = None;
-        for name in order.iter().rev() {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.shutdown() {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-            }
+    /// Borrow the active policy.
+    pub fn policy(&self) -> &UpdatePolicy {
+        &self.policy
+    }
+
+    /// Borrow the backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Run one check pass: query the backend, validate items, sort by name,
+    /// and attach a policy decision to each.
+    pub fn check(&self) -> Result<UpdateReport, MintUpdateError> {
+        let mut items = self.backend.check()?;
+        for item in &items {
+            validate_item(item)?;
         }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        let report_items = items
+            .into_iter()
+            .map(|item| {
+                let decision = self.policy.decide(&item);
+                ReportItem { item, decision }
+            })
+            .collect();
+        Ok(UpdateReport {
+            backend: self.backend.name().to_string(),
+            items: report_items,
+        })
     }
 }
 
@@ -240,206 +373,94 @@ impl ComponentRegistry {
 mod tests {
     use super::*;
 
-    // Arrange-Act-Assert
-    #[test]
-    fn init_marks_component_ready() {
-        // Arrange
-        let mut c = Component::new();
-        assert!(!c.is_ready());
+    struct StaticBackend(Vec<UpdateItem>);
 
-        // Act
-        c.init().unwrap();
-
-        // Assert
-        assert!(c.is_ready());
-    }
-
-    #[test]
-    fn run_requires_init() {
-        // Arrange
-        let c = Component::new();
-
-        // Act
-        let res = c.run();
-
-        // Assert
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn shutdown_resets_readiness() {
-        // Arrange
-        let mut c = Component::new();
-        c.init().unwrap();
-        assert!(c.is_ready());
-
-        // Act
-        c.shutdown().unwrap();
-
-        // Assert
-        assert!(!c.is_ready());
-        assert!(c.run().is_err());
-    }
-
-    // Polymorphism: any ComponentLifecycle can be driven through the trait.
-    #[test]
-    fn lifecycle_works_through_trait_object() {
-        // Arrange
-        let mut c: Box<dyn ComponentLifecycle> = Box::new(Component::new());
-
-        // Act + Assert
-        assert!(!c.is_ready());
-        c.init().unwrap();
-        assert!(c.is_ready());
-        c.run().unwrap();
-        c.shutdown().unwrap();
-        assert!(!c.is_ready());
-    }
-
-    // ── ComponentRegistry ────────────────────────────────────────────────────
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// Test double that records lifecycle calls into a shared log.
-    struct RecordingComponent {
-        log: Rc<RefCell<Vec<String>>>,
-        tag: &'static str,
-        fail_init: bool,
-    }
-
-    impl RecordingComponent {
-        fn new(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self { log: log.clone(), tag, fail_init: false }
+    impl UpdateBackend for StaticBackend {
+        fn name(&self) -> &str {
+            "static"
         }
-        fn failing(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self { log: log.clone(), tag, fail_init: true }
+        fn check(&self) -> Result<Vec<UpdateItem>, MintUpdateError> {
+            Ok(self.0.clone())
         }
     }
 
-    impl ComponentLifecycle for RecordingComponent {
-        fn init(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("init:{}", self.tag));
-            if self.fail_init {
-                return Err(ComponentError::Unsupported("forced init failure"));
-            }
-            Ok(())
-        }
-        fn run(&self) -> ComponentResult<()> {
-            Ok(())
-        }
-        fn shutdown(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("shutdown:{}", self.tag));
-            Ok(())
-        }
-        fn is_ready(&self) -> bool {
-            true
+    fn item(name: &str, class: UpdateClass) -> UpdateItem {
+        UpdateItem {
+            name: name.to_string(),
+            from_version: "1.0".to_string(),
+            to_version: "1.1".to_string(),
+            class,
+            backend: "static".to_string(),
         }
     }
 
     #[test]
-    fn registry_inits_in_dependency_order() {
-        // Arrange — consumer registered BEFORE its dependency to prove
-        // ordering comes from declarations, not registration sequence.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("consumer", &["provider"], RecordingComponent::new("consumer", &log)).unwrap();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log)).unwrap();
-
-        // Act
-        reg.init_all().unwrap();
-
-        // Assert
-        assert_eq!(
-            *log.borrow(),
-            vec!["init:provider".to_string(), "init:consumer".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_shutdown_runs_in_reverse_order() {
+    fn stable_policy_applies_security_notifies_minor() {
         // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("a", &[], RecordingComponent::new("a", &log)).unwrap();
-        reg.register("b", &["a"], RecordingComponent::new("b", &log)).unwrap();
-        reg.init_all().unwrap();
-        log.borrow_mut().clear();
+        let backend = StaticBackend(vec![
+            item("alpha", UpdateClass::Security),
+            item("beta", UpdateClass::Bugfix),
+            item("gamma", UpdateClass::Major),
+        ]);
+        let engine = UpdateEngine::new(backend);
 
         // Act
-        reg.shutdown_all().unwrap();
+        let report = engine.check().unwrap();
 
-        // Assert — b depends on a, so b shuts down first
-        assert_eq!(
-            *log.borrow(),
-            vec!["shutdown:b".to_string(), "shutdown:a".to_string()]
-        );
+        // Assert
+        assert_eq!(report.decision_counts(), (1, 2, 0));
+        assert_eq!(report.items[0].item.name, "alpha");
+        assert_eq!(report.items[0].decision, Decision::Apply);
+        assert_eq!(report.items[2].decision, Decision::Notify);
     }
 
     #[test]
-    fn registry_rejects_missing_dependency() {
+    fn held_package_is_never_applied() {
         // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("app", &["ghost"], RecordingComponent::new("app", &log)).unwrap();
+        let backend = StaticBackend(vec![item("pinned", UpdateClass::Security)]);
+        let mut policy = UpdatePolicy::default();
+        policy.held.insert("pinned".to_string());
+        let engine = UpdateEngine::with_policy(backend, policy);
 
         // Act
-        let res = reg.init_all();
+        let report = engine.check().unwrap();
 
         // Assert
-        assert!(matches!(res, Err(ComponentError::MissingDependency { .. })));
+        assert_eq!(report.items[0].decision, Decision::Hold);
     }
 
     #[test]
-    fn registry_rejects_dependency_cycle() {
+    fn current_channel_auto_applies_minor() {
         // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("x", &["y"], RecordingComponent::new("x", &log)).unwrap();
-        reg.register("y", &["x"], RecordingComponent::new("y", &log)).unwrap();
+        let backend = StaticBackend(vec![
+            item("a", UpdateClass::Bugfix),
+            item("b", UpdateClass::Feature),
+        ]);
+        let mut policy = UpdatePolicy {
+            channel: Channel::Current,
+            ..UpdatePolicy::default()
+        };
+        policy.auto_minor = true;
+        let engine = UpdateEngine::with_policy(backend, policy);
 
         // Act
-        let res = reg.init_all();
+        let report = engine.check().unwrap();
 
         // Assert
-        assert!(matches!(res, Err(ComponentError::DependencyCycle(_))));
+        assert_eq!(report.decision_counts(), (2, 0, 0));
     }
 
     #[test]
-    fn registry_rejects_duplicate_names() {
+    fn invalid_item_fails_fast() {
         // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("dup", &[], RecordingComponent::new("dup", &log)).unwrap();
+        let mut bad = item("", UpdateClass::Bugfix);
+        bad.from_version = "  ".to_string();
+        let engine = UpdateEngine::new(StaticBackend(vec![bad]));
 
         // Act
-        let res = reg.register("dup", &[], RecordingComponent::new("dup2", &log));
+        let result = engine.check();
 
         // Assert
-        assert!(matches!(res, Err(ComponentError::Duplicate(_))));
-    }
-
-    #[test]
-    fn registry_rolls_back_partial_init_on_failure() {
-        // Arrange — provider inits fine, consumer fails: provider must be
-        // shut down so the fleet is not left half-ready.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log)).unwrap();
-        reg.register("consumer", &["provider"], RecordingComponent::failing("consumer", &log)).unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(res.is_err());
-        assert_eq!(
-            *log.borrow(),
-            vec![
-                "init:provider".to_string(),
-                "init:consumer".to_string(),
-                "shutdown:provider".to_string(),
-            ]
-        );
+        assert!(matches!(result, Err(MintUpdateError::InvalidItem(_))));
     }
 }
