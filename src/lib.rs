@@ -248,6 +248,70 @@ pub enum MintUpdateError {
     /// Backend check failed.
     #[error("backend check failed: {0}")]
     Backend(String),
+    /// Disallowed floating suite or invalid release-upgrade transition.
+    #[error("release upgrade error: {0}")]
+    ReleaseUpgrade(String),
+}
+
+/// Floating suite names rejected for reproducible release upgrades.
+pub const FLOATING_SUITES: &[&str] = &["stable", "testing", "oldstable", "oldoldstable"];
+
+/// Planned major release upgrade transition (`mintupgrade` parity).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReleaseUpgradePlan {
+    /// Current pinned suite (e.g. `bookworm`).
+    pub from_suite: String,
+    /// Target pinned suite (e.g. `trixie`).
+    pub to_suite: String,
+    /// Whether a pre-upgrade system snapshot is required before switching sources.
+    pub requires_snapshot: bool,
+    /// Ordered release-upgrade steps.
+    pub steps: Vec<String>,
+}
+
+/// Plan a deterministic major release upgrade (`from_suite` -> `to_suite`),
+/// rejecting floating suites (`stable`, `testing`) and requiring a pre-upgrade snapshot.
+pub fn plan_release_upgrade(
+    from_suite: &str,
+    to_suite: &str,
+    snapshot_verified: bool,
+) -> Result<ReleaseUpgradePlan, MintUpdateError> {
+    let from = from_suite.trim();
+    let to = to_suite.trim();
+    if from.is_empty() || to.is_empty() {
+        return Err(MintUpdateError::ReleaseUpgrade(
+            "from_suite and to_suite cannot be empty".into(),
+        ));
+    }
+    if FLOATING_SUITES.contains(&from) || FLOATING_SUITES.contains(&to) {
+        return Err(MintUpdateError::ReleaseUpgrade(format!(
+            "floating suite disallowed in release upgrade ({from} -> {to})"
+        )));
+    }
+    if from == to {
+        return Err(MintUpdateError::ReleaseUpgrade(format!(
+            "target suite '{to}' matches current suite"
+        )));
+    }
+    if !snapshot_verified {
+        return Err(MintUpdateError::ReleaseUpgrade(
+            "pre-upgrade snapshot must be verified before release upgrade".into(),
+        ));
+    }
+
+    Ok(ReleaseUpgradePlan {
+        from_suite: from.to_string(),
+        to_suite: to.to_string(),
+        requires_snapshot: true,
+        steps: vec![
+            format!("verify SigmaOS-timeshift snapshot before {from} -> {to}"),
+            format!(
+                "rewrite deb822 .sources Suites from '{from}' to '{to}' with Signed-By preserved"
+            ),
+            "sigmaos-apt update && sigmaos-apt full-upgrade".into(),
+            "sigmaos-needrestart check kernel/service restarts".into(),
+        ],
+    })
 }
 
 /// A source of available updates. Implementations report; they never act.
@@ -462,5 +526,22 @@ mod tests {
 
         // Assert
         assert!(matches!(result, Err(MintUpdateError::InvalidItem(_))));
+    }
+
+    #[test]
+    fn release_upgrade_requires_snapshot_and_pinned_suites() {
+        // Arrange & Act
+        let ok = plan_release_upgrade("bookworm", "trixie", true).expect("valid upgrade plan");
+        let no_snap = plan_release_upgrade("bookworm", "trixie", false)
+            .expect_err("missing snapshot must fail");
+        let floating =
+            plan_release_upgrade("bookworm", "stable", true).expect_err("floating suite must fail");
+
+        // Assert
+        assert_eq!(ok.from_suite, "bookworm");
+        assert_eq!(ok.to_suite, "trixie");
+        assert_eq!(ok.steps.len(), 4);
+        assert!(matches!(no_snap, MintUpdateError::ReleaseUpgrade(_)));
+        assert!(matches!(floating, MintUpdateError::ReleaseUpgrade(_)));
     }
 }
