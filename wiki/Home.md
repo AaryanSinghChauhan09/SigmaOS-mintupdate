@@ -1,8 +1,22 @@
 # SigmaOS-mintupdate
 
-Update policy and backend-reported update lifecycle for SigmaOS.
+Mint-inspired update policy and backend-reported update lifecycle; no repository or package operations
 
-## Status & Verification
-- **Maturity:** Beta (`cargo test`: 4 unit + 10 CLI integration tests passing; `clippy -D warnings` and `fmt` clean).
-- **Provides:** `sigmaos-mintupdate`
-- **Next Milestone:** Real package-manager backends (`apt`/`pacman` reporters) and persistent policy file.
+## Overview
+
+`SigmaOS-mintupdate` — Mint-inspired update policy and backend-reported update lifecycle; no repository or package operations. It follows the fleet-wide
+engineering principles: single responsibility, fail-fast errors, secure
+defaults, AAA-tested code, and SigmaOS identity only.
+
+## Component Contract
+
+See `COMPONENT.toml` for the machine-readable contract (`provides`,
+`depends_on`, maturity). See `AGENTS.md` for agent/contributor rules.
+
+## Pages
+
+- [MINTUPDATE_Wiki](MINTUPDATE_Wiki.md) — component details and verification
+
+## See Also
+
+- [SigmaOS](https://github.com/AaryanSinghChauhan09/SigmaOS) — fleet connector and registry
