@@ -89,5 +89,11 @@ EOF
 
 mkdir -p "$OUT"
 DEB="${OUT}/sigmaos-mintupdate_${VERSION}_${ARCH}.deb"
+# Normalize permissions for lintian (non-standard-dir/file-perm warnings).
+find "$STAGE" -type d -exec chmod 0755 {} +
+find "$STAGE" -type f -exec chmod 0644 {} +
+for _bindir in "$STAGE"/usr/bin "$STAGE"/usr/sbin "$STAGE"/usr/libexec "$STAGE"/usr/local/bin; do
+    [ -d "$_bindir" ] && find "$_bindir" -type f -exec chmod 0755 {} +
+done
 dpkg-deb --build -Zxz --root-owner-group "$STAGE" "$DEB" >/dev/null
 echo "$DEB"
