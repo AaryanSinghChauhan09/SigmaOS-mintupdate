@@ -53,7 +53,7 @@ Upstream-Contact: SigmaOS Contributors <sigmaos@users.noreply.github.com>
 Source: https://github.com/AaryanSinghChauhan09/SigmaOS-mintupdate
 
 Files: *
-Copyright: SigmaOS Contributors
+Copyright: 2026 SigmaOS Contributors
 License: GPL-3.0-or-later
 License-Reference: /usr/share/common-licenses/GPL-3
 COPYEOF
@@ -87,6 +87,25 @@ Description: Update policy engine and backend-reported update lifecycle
  and decides per item: apply, notify, or hold. No package operations.
 EOF
 
+
+# Minimal manpages — clears lintian no-manual-page. One page per shipped
+# binary, section derived from the FHS directory (bin→1, sbin→8).
+PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
+for _bindir in usr/bin usr/local/bin usr/sbin usr/local/sbin; do
+    [ -d "${STAGE}/${_bindir}" ] || continue
+    case "$_bindir" in *sbin*) _mansec=8 ;; *) _mansec=1 ;; esac
+    mkdir -p "${STAGE}/usr/share/man/man${_mansec}"
+    for _bin in "${STAGE}/${_bindir}"/*; do
+        [ -f "$_bin" ] || continue
+        _bname="$(basename "$_bin")"
+        {
+            printf '.TH %s %s\n' "$(echo "$_bname" | tr 'a-z' 'A-Z')" "$_mansec"
+            printf '.SH NAME\n%s \\- %s\n' "$_bname" "$PKG_DESC"
+            printf '.SH SYNOPSIS\n.B %s\n.RI [ options ]\n' "$_bname"
+            printf '.SH DESCRIPTION\n%s\n' "$PKG_DESC"
+        } | gzip -9n > "${STAGE}/usr/share/man/man${_mansec}/${_bname}.${_mansec}.gz"
+    done
+done
 mkdir -p "$OUT"
 DEB="${OUT}/sigmaos-mintupdate_${VERSION}_${ARCH}.deb"
 # Normalize permissions for lintian (non-standard-dir/file-perm warnings).
