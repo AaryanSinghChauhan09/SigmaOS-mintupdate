@@ -30,11 +30,29 @@ else
     VERSION="${BASE}-1"
 fi
 
-if command -v dpkg >/dev/null 2>&1; then
-    ARCH="$(dpkg --print-architecture)"
+if [[ -n "${SIGMAOS_DEB_ARCH:-}" ]]; then
+    ARCH="$SIGMAOS_DEB_ARCH"
 else
-    ARCH="$(uname -m)"
+    ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 fi
+
+# Cross-arch builds: SIGMAOS_DEB_ARCH=<deb arch> selects the Rust
+# target triple, linker, and binary subdir. Requires the matching
+# rustup target and <arch>-linux-gnu-gcc linker in the environment.
+TARGET_SUBDIR=""
+STRIP="strip"
+case "${SIGMAOS_DEB_ARCH:-}" in
+    arm64)   export CARGO_BUILD_TARGET=aarch64-unknown-linux-gnu
+             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-gcc}"
+             STRIP="aarch64-linux-gnu-strip" ;;
+    armhf)   export CARGO_BUILD_TARGET=armv7-unknown-linux-gnueabihf
+             export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER:-arm-linux-gnueabihf-gcc}"
+             STRIP="arm-linux-gnueabihf-strip" ;;
+    riscv64) export CARGO_BUILD_TARGET=riscv64gc-unknown-linux-gnu
+             export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER:-riscv64-linux-gnu-gcc}"
+             STRIP="riscv64-linux-gnu-strip" ;;
+esac
+[[ -n "${CARGO_BUILD_TARGET:-}" ]] && TARGET_SUBDIR="${CARGO_BUILD_TARGET}/"
 
 cargo build --locked --profile "$PROFILE"
 
@@ -43,7 +61,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "${STAGE}/DEBIAN" \
          "${STAGE}/usr/bin" \
          "${STAGE}/usr/share/doc/sigmaos-mintupdate"
-install -m 755 "target/${PROFILE}/sigmaos_mintupdate" \
+install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/sigmaos_mintupdate" \
         "${STAGE}/usr/bin/sigmaos_mintupdate"
 
 cat > "${STAGE}/usr/share/doc/sigmaos-mintupdate/copyright" <<'COPYEOF'
@@ -70,7 +88,7 @@ COPYEOF
 for f in "${STAGE}"/usr/bin/* "${STAGE}"/usr/sbin/* "${STAGE}"/usr/lib/*; do
     [ -f "$f" ] || continue
     if [ "$(head -c 4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; then
-        strip --strip-unneeded "$f"
+        "${STRIP}" --strip-unneeded "$f"
     fi
 done
 
