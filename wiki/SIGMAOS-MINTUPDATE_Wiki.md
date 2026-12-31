@@ -27,7 +27,7 @@ cargo fmt --check
 
 ## Debian / Mint track
 
-- `.deb` published in `trixie-sigmaos` run [`52801989403`](https://github.com/AaryanSinghChauhan09/SigmaOS-pkgs-deb/actions/runs/52801989403); its workflow apt-installed the complete 55-package set before deployment. The later 98-entry builder inventory has no documented publish run; see the central [Fleet Status](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki/Fleet-Status).
+- `.deb` published in `trixie-sigmaos` run [`53015641196`](https://github.com/AaryanSinghChauhan09/SigmaOS-pkgs-deb/actions/runs/53015641196) (2026-12-31): the expanded archive contains 101 binary packages across amd64 and arm64. The workflow apt-installed every built package before deployment, and the served `InRelease` and `Release.gpg` verified with `gpg --verify` against `sigmaos-archive-keyring`. A pinned-Debian-snapshot co-install of the full published set remains open; see the central [Fleet Status](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki/Fleet-Status).
 - Installed-system verification on clean trixie: apt install sigmaos-mintupdate
 
 ## Maintenance & R&D (Debian-like stability)
