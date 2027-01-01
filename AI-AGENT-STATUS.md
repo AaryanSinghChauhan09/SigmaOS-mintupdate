@@ -8,18 +8,18 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-mintupdate
 - **Description:** Mint-inspired update policy and backend-reported update lifecycle; no repository or package operations
-- **Implementation:** Rust — 3 source file(s), ~837 LOC + 1 shell script(s), ~93 LOC
+- **Implementation:** Rust — 3 source file(s), ~918 LOC + 2 shell script(s), ~190 LOC
 - **Language:** rust · **Maturity:** Beta
 - **Tests:** `tests/` present · **CI workflows:** 1
-- **Last commit:** skills: add 10-distro parity benchmarks (2026-12-24)
-- **Working tree:** 5 uncommitted change(s)
+- **Last commit:** docs(wiki): add _Sidebar.md navigation generated from wiki pages (2027-01-01)
+- **Working tree:** clean
 
 ## Connection status
 
 - **Origin:** https://github.com/AaryanSinghChauhan09/SigmaOS-mintupdate.git
 - **Unpushed commits:** 0
 - **Registry:** declared in COMPONENTS.toml
-- **Interconnect:** **MISSING** `tools-sigmaos.sh`
+- **Interconnect:** `tools-sigmaos.sh` present
 - **Provides:** sigmaos-mintupdate
 - **Depends on:** —
 
