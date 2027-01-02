@@ -1,6 +1,7 @@
 ## SigmaOS-mintupdate
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-mintupdate — Development Plan
 - [MINTUPDATE_Wiki](MINTUPDATE_Wiki.md) — SigmaOS-mintupdate Component Wiki
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-mintupdate — Regression Matrix
 - [SIGMAOS-MINTUPDATE_Wiki](SIGMAOS-MINTUPDATE_Wiki.md) — SigmaOS-SigmaOS-mintupdate Component Wiki
