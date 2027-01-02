@@ -16,3 +16,7 @@ Maintenance & R&D (Debian-like stability):
 - Track Debian stable releases and backport safe semantics compatible with SigmaOS identity.
 - Maintain a compatibility matrix: every flag/option vs. Debian reference behavior.
 - Regression watch: run differential tests on every Debian point release in CI; record results in wiki/Regression-matrix.md.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-mintupdate-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
